@@ -1,0 +1,14 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests", "docker:pinDigests", ":semanticCommits"],
+  "postUpdateOptions": ["gomodTidy"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Tools pinned in the Makefile",
+      "managerFilePatterns": ["/^Makefile$/"],
+      "matchStrings": ["go run github\\.com/(?<depName>[^/\\s]+/[^/@\\s]+)[^@\\s]*@(?<currentValue>v[\\d.]+)"],
+      "datasourceTemplate": "github-releases"
+    }
+  ]
+}

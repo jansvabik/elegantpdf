@@ -1,0 +1,7 @@
+/dist/
+/third_party_licenses/
+/elegantpdf
+*.test
+*.out
+*.wasm
+.DS_Store

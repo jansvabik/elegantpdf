@@ -1,0 +1,39 @@
+version: 2
+project_name: elegantpdf
+
+before:
+  hooks:
+    - ./scripts/licenses.sh third_party_licenses
+
+builds:
+  - main: ./cmd/elegantpdf
+    env: [CGO_ENABLED=0]
+    goos: [darwin, linux, windows]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: ["-s -w -X main.version={{ .Version }}"]
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - LICENSE
+      - README.md
+      - assets/fonts/*-LICENSE.txt
+      - third_party_licenses/**/*
+
+checksum:
+  name_template: checksums.txt
+
+sboms:
+  - artifacts: archive
+
+changelog:
+  disable: true
+
+release:
+  draft: true
+  footer: "See [CHANGELOG.md](https://github.com/jansvabik/elegantpdf/blob/{{ .Tag }}/CHANGELOG.md)."

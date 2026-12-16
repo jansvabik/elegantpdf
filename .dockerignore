@@ -1,0 +1,7 @@
+*
+!go.mod
+!go.sum
+!*.go
+!assets
+!cmd
+**/*_test.go

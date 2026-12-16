@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="{{.Lang}}">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'">
+<title>{{.Title}}</title>
+<style>{{.Style}}</style>
+<style>
+:root { --accent: {{.Accent}}; }
+@page { @bottom-left { content: {{.Footer}}; } }
+</style>
+</head>
+<body>
+{{- if .Title}}
+<header class="title">
+<h1>{{.Title}}</h1>
+{{- if .Subtitle}}<p class="subtitle">{{.Subtitle}}</p>{{end}}
+{{- if .Meta}}
+<dl>{{range .Meta}}<div><dt>{{.Label}}</dt><dd>{{.Value}}</dd></div>{{end}}</dl>
+{{- end}}
+</header>
+{{- end}}
+{{- if .TOC}}
+<nav class="toc"><p>{{.TOCTitle}}</p><ol>
+{{- range .Headings}}<li class="l{{.Level}}"><a href="#{{.ID}}">{{.Text}}</a></li>{{end -}}
+</ol></nav>
+{{- end}}
+<main>{{.Content}}</main>
+</body>
+</html>
