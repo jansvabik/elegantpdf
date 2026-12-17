@@ -1,6 +1,6 @@
 # 1. Chrome lays out the page
 
-Date: 2026-12-17. Status: accepted.
+Date: 2026-12-17. Status: superseded by [2. Typst lays out the page](0002-typst-lays-out-the-page.md).
 
 ## Context
 

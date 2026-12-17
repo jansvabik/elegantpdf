@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -20,12 +21,13 @@ import (
 const (
 	stdio = "-" // stands for standard input or output
 
-	envChrome    = "ELEGANTPDF_CHROME"
-	envNoSandbox = "ELEGANTPDF_NO_SANDBOX"
+	envTypst = "ELEGANTPDF_TYPST"
+	envFonts = "ELEGANTPDF_FONT_PATH"
 
 	usage = `Usage: elegantpdf [flags] file.md [more.md ...]
 
 Writes file.pdf next to each file. Use - to read standard input.
+Needs Typst (https://typst.app) unless -source is given.
 
 `
 )
@@ -51,10 +53,10 @@ type command struct {
 type settings struct {
 	inputs  []string
 	output  string
-	html    bool
+	source  bool
 	version bool
 	options elegantpdf.Options
-	browser elegantpdf.Config
+	typst   elegantpdf.Config
 }
 
 func (c command) run(ctx context.Context, args []string) error {
@@ -70,14 +72,14 @@ func (c command) run(ctx context.Context, args []string) error {
 		return err
 	}
 
-	convert, ext := htmlPage, ".html"
-	if !s.html {
-		r, err := elegantpdf.New(ctx, s.browser)
+	convert, ext := c.writeSource, "-typst"
+	if !s.source {
+		r, err := elegantpdf.New(ctx, s.typst)
 		if err != nil {
 			return err
 		}
 		defer r.Close()
-		convert, ext = r.Render, ".pdf"
+		convert, ext = c.writePDF(r), ".pdf"
 	}
 	for _, in := range s.inputs {
 		out := s.output
@@ -93,16 +95,22 @@ func (c command) run(ctx context.Context, args []string) error {
 
 func (c command) parse(args []string) (settings, error) {
 	var s settings
+	if env := os.Getenv(envFonts); env != "" {
+		s.typst.FontPaths = filepath.SplitList(env)
+	}
 	fl := flag.NewFlagSet("elegantpdf", flag.ContinueOnError)
 	fl.SetOutput(c.stderr)
 	fl.StringVar(&s.output, "o", "", "output file, or - for standard output (one input only)")
 	fl.StringVar(&s.options.Accent, "accent", "", "accent colour, e.g. #1f4fd8")
 	fl.StringVar(&s.options.Lang, "lang", "", "document language, e.g. cs")
 	fl.BoolVar(&s.options.TOC, "toc", false, "add a table of contents")
-	fl.BoolVar(&s.html, "html", false, "write the HTML page instead of a PDF (needs no Chrome)")
-	fl.StringVar(&s.browser.ChromePath, "chrome", os.Getenv(envChrome), "path to Chrome or Chromium (env "+envChrome+")")
-	fl.BoolVar(&s.browser.NoSandbox, "no-sandbox", os.Getenv(envNoSandbox) != "", "run Chrome without its sandbox, for containers (env "+envNoSandbox+")")
-	fl.DurationVar(&s.browser.Timeout, "timeout", elegantpdf.DefaultTimeout, "time limit for one document")
+	fl.BoolVar(&s.source, "source", false, "write the Typst project into a folder instead of a PDF (needs no Typst)")
+	fl.StringVar(&s.typst.TypstPath, "typst", os.Getenv(envTypst), "path to the typst command (env "+envTypst+")")
+	fl.Func("font-path", "a folder with more fonts, e.g. for emoji; repeatable (env "+envFonts+", "+string(filepath.ListSeparator)+"-separated)", func(v string) error {
+		s.typst.FontPaths = append(s.typst.FontPaths, v)
+		return nil
+	})
+	fl.DurationVar(&s.typst.Timeout, "timeout", elegantpdf.DefaultTimeout, "time limit for one document")
 	fl.BoolVar(&s.version, "version", false, "print the version")
 	fl.Usage = func() {
 		_, _ = fmt.Fprint(c.stderr, usage)
@@ -133,16 +141,52 @@ func (c command) parse(args []string) (settings, error) {
 	return s, nil
 }
 
-type converter func(context.Context, []byte, elegantpdf.Options) ([]byte, error)
+// converter turns one document into out.
+type converter func(ctx context.Context, src []byte, opts elegantpdf.Options, out string) error
 
-func htmlPage(_ context.Context, src []byte, o elegantpdf.Options) ([]byte, error) {
-	return elegantpdf.HTML(src, o)
+func (c command) writePDF(r *elegantpdf.Renderer) converter {
+	return func(ctx context.Context, src []byte, opts elegantpdf.Options, out string) error {
+		pdf, err := r.Render(ctx, src, opts)
+		if err != nil {
+			return err
+		}
+		if out == stdio {
+			_, err = c.stdout.Write(pdf)
+			return err
+		}
+		return os.WriteFile(out, pdf, 0o644) //nolint:gosec // a document the user asked for, readable like any other file
+	}
+}
+
+// writeSource writes the Typst project and its fonts into the folder out.
+func (c command) writeSource(_ context.Context, src []byte, opts elegantpdf.Options, out string) error {
+	if out == stdio {
+		return errors.New("-source writes a folder; choose its name with -o")
+	}
+	project, err := elegantpdf.Typst(src, opts)
+	if err != nil {
+		return err
+	}
+	err = os.Mkdir(out, 0o755) //nolint:gosec // a folder the user asked for
+	if errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("%s already exists; choose another name with -o", out)
+	}
+	if err != nil {
+		return err
+	}
+	if err := project.WriteDir(out); err != nil {
+		return err
+	}
+	return os.CopyFS(filepath.Join(out, "fonts"), elegantpdf.Fonts())
 }
 
 func (c command) convert(ctx context.Context, in, out string, opts elegantpdf.Options, convert converter) error {
 	src, dir, err := c.read(in)
 	if err != nil {
 		return err
+	}
+	if in != stdio && filepath.Clean(out) == filepath.Clean(in) {
+		return errors.New("the output would overwrite the input; choose another name with -o")
 	}
 	// A root, unlike os.DirFS, does not follow links out of the folder.
 	root, err := os.OpenRoot(dir)
@@ -152,21 +196,12 @@ func (c command) convert(ctx context.Context, in, out string, opts elegantpdf.Op
 	defer func() { _ = root.Close() }()
 	opts.Assets = root.FS()
 
-	result, err := convert(ctx, src, opts)
-	if err != nil {
+	if err := convert(ctx, src, opts, out); err != nil {
 		return err
 	}
-	if out == stdio {
-		_, err = c.stdout.Write(result)
-		return err
+	if out != stdio {
+		_, err = fmt.Fprintln(c.stderr, out)
 	}
-	if in != stdio && filepath.Clean(out) == filepath.Clean(in) {
-		return errors.New("the output would overwrite the input; choose another name with -o")
-	}
-	if err := os.WriteFile(out, result, 0o644); err != nil { //nolint:gosec // a document the user asked for, readable like any other file
-		return err
-	}
-	_, err = fmt.Fprintln(c.stderr, out)
 	return err
 }
 

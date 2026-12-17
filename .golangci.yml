@@ -18,14 +18,15 @@ linters:
   settings:
     depguard:
       rules:
-        # HTML must run without a browser, WebAssembly included.
-        browser-only-in-renderer:
+        # Turning markdown into a Typst project runs no programs, so it works
+        # anywhere Go does. Only the renderer starts typst.
+        programs-only-in-renderer:
           files:
             - "!**/renderer.go"
             - "!$test"
           deny:
-            - pkg: github.com/chromedp
-              desc: only renderer.go talks to the browser
+            - pkg: os/exec
+              desc: only renderer.go runs typst
     nolintlint:
       require-explanation: true
       require-specific: true

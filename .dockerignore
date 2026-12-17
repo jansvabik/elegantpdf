@@ -4,4 +4,5 @@
 !*.go
 !assets
 !cmd
+!scripts/install-typst.sh
 **/*_test.go

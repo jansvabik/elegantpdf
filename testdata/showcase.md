@@ -71,4 +71,4 @@ An image:
 
 ![Logo](logo.svg)
 
-[^1]: Footnotes are collected at the end of the document.
+[^1]: A footnote sits at the foot of the page that refers to it.

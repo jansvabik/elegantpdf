@@ -1,52 +1,58 @@
-//go:build !js
-
 package elegantpdf
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
 	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
-
-	"github.com/chromedp/cdproto/cdp"
-	"github.com/chromedp/cdproto/page"
-	"github.com/chromedp/chromedp"
 )
 
 // DefaultTimeout is the limit for one document when Config.Timeout is not set.
 const DefaultTimeout = 30 * time.Second
 
-// Config says how to run the browser. The zero value finds an installed Chrome
-// and uses sensible limits.
+// MinTypstVersion is the oldest Typst the design is made for.
+const MinTypstVersion = "0.15.0"
+
+// Config says how to run Typst. The zero value finds typst on the PATH and
+// uses sensible limits.
 type Config struct {
-	// ChromePath is the browser's executable.
-	ChromePath string
-	// NoSandbox turns off Chrome's own sandbox. Containers usually need it;
-	// the container is then the only isolation.
-	NoSandbox bool
-	// Timeout limits one Render call, including the wait for a free slot,
-	// and the start of the browser.
+	// TypstPath is the typst executable. Empty means typst on the PATH.
+	TypstPath string
+	// FontPaths are folders with more fonts, for scripts the built-in fonts
+	// do not cover, such as Chinese or emoji. System fonts are never used,
+	// so the same document looks the same on every machine.
+	FontPaths []string
+	// Timeout limits one Render call, including the wait for a free slot.
 	Timeout time.Duration
-	// MaxConcurrent is how many documents are printed at once. Others wait.
+	// MaxConcurrent is how many documents are compiled at once. Others wait.
 	// The default is the number of CPUs.
 	MaxConcurrent int
 }
 
-// Renderer keeps one browser running and prints each document in its own tab.
-// If the browser dies, the next Render starts a new one. It is safe for
-// concurrent use.
+// Renderer compiles documents with Typst, each in its own folder that holds
+// nothing but the document. It is safe for concurrent use.
 type Renderer struct {
 	cfg   Config
+	typst string
+	work  string // fonts/, packages/ and one folder per document
 	slots chan struct{}
 
-	mu      sync.Mutex
-	closed  bool
-	browser context.Context
-	stop    func()
+	mu     sync.RWMutex // held for reading by every Render; Close takes it
+	closed bool
 }
 
-// New starts the browser. Call Close when done.
+// New checks the Typst installation and prepares the fonts. Call Close when
+// done.
 func New(ctx context.Context, cfg Config) (*Renderer, error) {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = DefaultTimeout
@@ -54,138 +60,214 @@ func New(ctx context.Context, cfg Config) (*Renderer, error) {
 	if cfg.MaxConcurrent <= 0 {
 		cfg.MaxConcurrent = runtime.NumCPU()
 	}
-	r := &Renderer{cfg: cfg, slots: make(chan struct{}, cfg.MaxConcurrent)}
-	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
-	defer cancel()
-	if _, err := r.liveBrowser(ctx); err != nil {
+	typst, err := findTypst(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	work, err := os.MkdirTemp("", "elegantpdf-")
+	if err != nil {
+		return nil, err
+	}
+	r := &Renderer{cfg: cfg, typst: typst, work: work, slots: make(chan struct{}, cfg.MaxConcurrent)}
+	if err := r.prepare(); err != nil {
+		_ = os.RemoveAll(work) // best effort: the error that matters is err
 		return nil, err
 	}
 	return r, nil
 }
 
-// Close stops the browser. Documents still being printed fail.
+func (r *Renderer) prepare() error {
+	fonts := filepath.Join(r.work, "fonts")
+	if err := os.CopyFS(fonts, Fonts()); err != nil {
+		return fmt.Errorf("write fonts: %w", err)
+	}
+	// Empty: a document can never load a Typst package.
+	return os.Mkdir(filepath.Join(r.work, "packages"), 0o700)
+}
+
+// Close waits for documents in progress, then deletes the working folder.
 func (r *Renderer) Close() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.closed {
 		r.closed = true
-		r.stop()
+		_ = os.RemoveAll(r.work) // temporary files; nothing to report
 	}
 }
 
 // Render converts one markdown document to PDF.
 func (r *Renderer) Render(ctx context.Context, markdown []byte, opts Options) ([]byte, error) {
+	return inProject(ctx, r, markdown, opts, r.compile)
+}
+
+// RenderSVG converts one markdown document to one SVG image per page, laid
+// out exactly like the PDF that Render makes. It suits previews in a web page.
+// Text is drawn as shapes, so the images need no fonts.
+func (r *Renderer) RenderSVG(ctx context.Context, markdown []byte, opts Options) ([][]byte, error) {
+	return inProject(ctx, r, markdown, opts, r.compileSVG)
+}
+
+// inProject converts markdown to a Typst project in a folder of its own, runs
+// compile on it within the time limit and a free slot, and removes it.
+func inProject[T any](ctx context.Context, r *Renderer, markdown []byte, opts Options, compile func(context.Context, string) (T, error)) (T, error) {
+	var none T
 	ctx, cancel := context.WithTimeout(ctx, r.cfg.Timeout)
 	defer cancel()
 
-	html, err := HTML(markdown, opts)
+	project, err := Typst(markdown, opts)
 	if err != nil {
-		return nil, err
+		return none, err
 	}
 
 	select {
 	case r.slots <- struct{}{}:
 		defer func() { <-r.slots }()
 	case <-ctx.Done():
-		return nil, fmt.Errorf("wait for a free slot: %w", ctx.Err())
+		return none, fmt.Errorf("wait for a free slot: %w", ctx.Err())
 	}
 
-	browser, err := r.liveBrowser(ctx)
-	if err != nil {
-		return nil, err
-	}
-	tab, closeTab := chromedp.NewContext(browser)
-	defer closeTab()
-	defer context.AfterFunc(ctx, closeTab)()
-
-	pdf, err := printPage(tab, string(html))
-	if ctx.Err() != nil {
-		return nil, fmt.Errorf("print: %w", ctx.Err())
-	}
-	if err != nil {
-		return nil, fmt.Errorf("print: %w", err)
-	}
-	return pdf, nil
-}
-
-// liveBrowser returns the running browser, starting one if there is none.
-func (r *Renderer) liveBrowser(ctx context.Context) (context.Context, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	if r.closed {
-		return nil, ErrClosed
+		return none, ErrClosed
 	}
-	if r.browser != nil {
-		if r.browser.Err() == nil {
-			return r.browser, nil
+	dir, err := os.MkdirTemp(r.work, "doc-")
+	if err != nil {
+		return none, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }() // temporary files; nothing to report
+	if err := project.WriteDir(dir); err != nil {
+		return none, fmt.Errorf("write project: %w", err)
+	}
+	return compile(ctx, dir)
+}
+
+// compileSVG writes the pages into dir/pages and reads them back in order.
+func (r *Renderer) compileSVG(ctx context.Context, dir string) ([][]byte, error) {
+	pagesDir := filepath.Join(dir, "pages")
+	if err := os.Mkdir(pagesDir, 0o700); err != nil {
+		return nil, err
+	}
+	if _, err := r.typstCompile(ctx, dir, filepath.Join(pagesDir, "{p}.svg"), "--format", "svg"); err != nil {
+		return nil, err
+	}
+	var pages [][]byte
+	for n := 1; ; n++ {
+		page, err := os.ReadFile(filepath.Join(pagesDir, strconv.Itoa(n)+".svg")) //nolint:gosec // our own temporary folder
+		if errors.Is(err, fs.ErrNotExist) && n > 1 {
+			return pages, nil
 		}
-		r.stop()
+		if err != nil {
+			return nil, err
+		}
+		pages = append(pages, page)
 	}
-	browser, stop, err := startBrowser(ctx, r.cfg)
-	if err != nil {
-		return nil, fmt.Errorf("start chrome: %w", err)
-	}
-	r.browser, r.stop = browser, stop
-	return browser, nil
 }
 
-func startBrowser(ctx context.Context, cfg Config) (context.Context, func(), error) {
-	opts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
-	if cfg.ChromePath != "" {
-		opts = append(opts, chromedp.ExecPath(cfg.ChromePath))
+// compile makes an accessible PDF (PDF/UA-1) when the document allows it.
+// Typst refuses that standard when, for example, a character has no glyph in
+// any font, such as an emoji; the document is then compiled again as an
+// ordinary PDF, which is still tagged for screen readers.
+func (r *Renderer) compile(ctx context.Context, dir string) ([]byte, error) {
+	pdf, err := r.typstCompile(ctx, dir, "-", "--format", "pdf", "--pdf-standard", "ua-1")
+	if err != nil && ctx.Err() == nil && strings.Contains(err.Error(), "PDF/UA-1 error") {
+		return r.typstCompile(ctx, dir, "-", "--format", "pdf")
 	}
-	if cfg.NoSandbox {
-		opts = append(opts, chromedp.NoSandbox)
-	}
-	// The browser outlives the call that started it; Close ends it.
-	alloc, stopAlloc := chromedp.NewExecAllocator(context.WithoutCancel(ctx), opts...)
-	browser, stopBrowser := chromedp.NewContext(alloc)
-	stop := func() { stopBrowser(); stopAlloc() }
-
-	started := context.AfterFunc(ctx, stop)
-	err := chromedp.Do(browser)
-	if !started() {
-		err = ctx.Err()
-	}
-	if err != nil {
-		stop()
-		return nil, nil, err
-	}
-	return browser, stop, nil
+	return pdf, err
 }
 
-func printPage(tab context.Context, html string) ([]byte, error) {
-	if err := chromedp.Do(tab, chromedp.Navigate("about:blank")); err != nil {
-		return nil, err
+// typstCompile compiles dir's MainFile to output, - being standard output,
+// which it returns.
+func (r *Renderer) typstCompile(ctx context.Context, dir, output string, extra ...string) ([]byte, error) {
+	fonts := append([]string{filepath.Join(r.work, "fonts")}, r.cfg.FontPaths...)
+	packages := filepath.Join(r.work, "packages")
+	args := []string{
+		"compile",
+		"--root", dir,
+		"--font-path", strings.Join(fonts, string(filepath.ListSeparator)),
+		"--ignore-system-fonts",
+		"--package-path", packages,
+		"--package-cache-path", packages,
 	}
-	frames, err := chromedp.Call(tab, page.GetFrameTree, cdp.Empty{})
+	args = append(append(args, extra...), filepath.Join(dir, MainFile), output)
+	cmd := exec.CommandContext(ctx, r.typst, args...) //nolint:gosec // the executable is configuration, the arguments are ours
+	cmd.Dir = dir
+	cmd.Env = typstEnv(dir)
+	cmd.WaitDelay = time.Second
+	var out, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &limitedBuffer{max: 8 << 10, buf: &stderr}
+
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("typst: %w", ctx.Err())
+	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("typst: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
-	_, err = chromedp.Call(tab, page.SetDocumentContent, page.SetDocumentContentParams{
-		FrameID: frames.FrameTree.Frame.ID,
-		HTML:    html,
-	})
+	return out.Bytes(), nil
+}
+
+// typstEnv is the environment of the typst process: nothing from ours, so no
+// proxy, package or font settings leak in, and caches stay in dir.
+func typstEnv(dir string) []string {
+	env := []string{"HOME=" + dir, "XDG_CACHE_HOME=" + dir, "XDG_DATA_HOME=" + dir}
+	if root := os.Getenv("SYSTEMROOT"); root != "" {
+		env = append(env, "SYSTEMROOT="+root) // Windows programs need it
+	}
+	return env
+}
+
+// limitedBuffer keeps the first max bytes written to it.
+type limitedBuffer struct {
+	max int
+	buf *bytes.Buffer
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if room := b.max - b.buf.Len(); room > 0 {
+		b.buf.Write(p[:min(len(p), room)])
+	}
+	return len(p), nil
+}
+
+var typstVersion = regexp.MustCompile(`^typst (\d+)\.(\d+)\.(\d+)`)
+
+func findTypst(ctx context.Context, cfg Config) (string, error) {
+	path := cfg.TypstPath
+	if path == "" {
+		var err error
+		if path, err = exec.LookPath("typst"); err != nil {
+			return "", fmt.Errorf("%w: install Typst %s or newer from https://typst.app, or set the path", ErrNoTypst, MinTypstVersion)
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, path, "--version").Output() //nolint:gosec // the executable is configuration
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
+		return "", fmt.Errorf("%w: %s", ErrNoTypst, path)
+	}
 	if err != nil {
-		return nil, err
+		return "", fmt.Errorf("run %s --version: %w", path, err)
 	}
-	// A font or image that fails to load is an error, not an ugly page.
-	_, err = chromedp.Run(tab, chromedp.Evaluate[bool](`(async () => {
-		document.body.offsetHeight;
-		await Promise.all([...document.images].map(i => i.decode()));
-		await document.fonts.ready;
-		const failed = [...document.fonts].find(f => f.status === 'error');
-		if (failed) throw new Error('font failed to load: ' + failed.family);
-		return true;
-	})()`, chromedp.EvalAwaitPromise))
-	if err != nil {
-		return nil, err
+	if !versionAtLeast(string(out), MinTypstVersion) {
+		return "", fmt.Errorf("%w: %s is %s; elegantpdf needs %s or newer", ErrNoTypst, path, strings.TrimSpace(string(out)), MinTypstVersion)
 	}
-	res, err := chromedp.Call(tab, page.PrintToPDF, page.PrintToPDFParams{
-		PreferCSSPageSize:       new(true),
-		PrintBackground:         new(true),
-		GenerateTaggedPDF:       new(true),
-		GenerateDocumentOutline: new(true),
-	})
-	return res.Data, err
+	return path, nil
+}
+
+// versionAtLeast compares the output of typst --version with a version.
+func versionAtLeast(output, want string) bool {
+	got := typstVersion.FindStringSubmatch(output)
+	need := typstVersion.FindStringSubmatch("typst " + want)
+	if got == nil || need == nil {
+		return false
+	}
+	for i := 1; i <= 3; i++ {
+		g, _ := strconv.Atoi(got[i])
+		n, _ := strconv.Atoi(need[i])
+		if g != n {
+			return g > n
+		}
+	}
+	return true
 }

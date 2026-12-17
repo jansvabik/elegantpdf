@@ -11,4 +11,6 @@ var (
 	ErrTooLarge = errors.New("document too large")
 	// ErrClosed means the Renderer was used after Close.
 	ErrClosed = errors.New("renderer is closed")
+	// ErrNoTypst means the typst command is missing or too old.
+	ErrNoTypst = errors.New("typst not found")
 )

@@ -11,7 +11,12 @@ First public version.
 - Tables, callouts, checklists, footnotes, definition lists, highlighted code,
   local images
 - Typography for English, Czech and Slovak
-- Tagged PDFs with bookmarks
+- Typesetting by Typst ([decision 2](docs/decisions/0002-typst-lays-out-the-page.md)):
+  about 35 ms a document, no browser
+- PDF/UA-1 where the document allows it; always tagged, with bookmarks
+- `RenderSVG`: the pages as SVG, for previews; `Typst`: the Typst project;
+  `elegantpdf -source` writes it to a folder
+- Footnotes at the foot of their page; page numbers in the contents
+- Extra fonts for other scripts with `Config.FontPaths` and `-font-path`
 - Limits on time, size and concurrency; no network access
-- Docker image with Chrome included
-- `cmd/elegantpdf-wasm`: the HTML step as a function for web pages
+- Docker image (56 MB) with Typst included

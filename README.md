@@ -12,13 +12,18 @@ These pages are plain markdown: [proposal.md](examples/proposal.md)
   you need to make.
 - **Cares about the details.** Curly quotes, numbers that stay with their units,
   short tables that stay on one page, long ones that repeat their header.
-- **Accessible.** PDFs are tagged for screen readers and have bookmarks.
-- **Safe for other people's documents.** No scripts, no network, and limits on
-  time and size.
+- **Accessible.** PDFs follow PDF/UA where the document allows it, and are
+  always tagged for screen readers, with bookmarks.
+- **Fast and small.** Typesetting by [Typst](https://typst.app): a few tens of
+  milliseconds per document, no browser.
+- **Safe for other people's documents.** A document cannot run code, reach the
+  network or read other files, and time and size are limited.
 
 ## Install
 
-You need Chrome or Chromium, or the Docker image, which includes it.
+You need [Typst](https://typst.app) 0.15 or newer (`brew install typst`, or
+its [releases](https://github.com/typst/typst/releases)), or the Docker image,
+which includes it.
 
 ```sh
 go install github.com/jansvabik/elegantpdf/cmd/elegantpdf@latest
@@ -36,7 +41,8 @@ elegantpdf *.md --toc --accent "#0f6b5c"
 cat report.md | elegantpdf - > report.pdf
 ```
 
-`elegantpdf -h` lists every flag.
+`elegantpdf -h` lists every flag. `-source` writes the Typst project instead of
+a PDF, for anyone who wants to adjust it by hand.
 
 With Docker, locked down so that it cannot reach anything:
 
@@ -78,20 +84,34 @@ Callouts are `NOTE`, `TIP`, `IMPORTANT`, `WARNING` and `CAUTION`.
 
 ### Languages
 
-The language decides quotes, built-in labels and line-break rules. English,
-Czech and Slovak are built in; others use the English rules. The built-in fonts
-cover Latin scripts. Other scripts use the system's fonts, and the Docker image
-includes Noto for most of them, but not for Chinese, Japanese or Korean.
+The language decides quotes, built-in labels, hyphenation and line-break
+rules. English, Czech and Slovak are built in; others use the English rules.
+
+The built-in fonts cover Latin scripts; Greek and Cyrillic fall back to a serif
+face. System fonts are never used, so a document looks the same everywhere.
+
+For emoji, Chinese, Arabic and other scripts, give elegantpdf a folder of fonts
+that have them. They are used only for the letters the built-in fonts lack:
+
+```sh
+elegantpdf -font-path ~/fonts/noto report.md      # or ELEGANTPDF_FONT_PATH
+docker run --rm -i -v ~/fonts/noto:/fonts:ro ghcr.io/jansvabik/elegantpdf:0.1 \
+  -font-path /fonts - < report.md > report.pdf
+```
+
+[Noto](https://fonts.google.com/noto) covers nearly every script; Noto Color
+Emoji covers emoji. Without such a font, a missing letter shows as an empty box
+and the PDF is tagged but does not claim PDF/UA.
 
 ### Not supported
 
-Raw HTML, remote images, mathematics, diagrams, and page numbers in the
-contents. Pages are A4.
+Raw HTML, remote images, SVGs that refer to other files, mathematics and
+diagrams. Pages are A4.
 
 ## Go library
 
 ```go
-r, err := elegantpdf.New(ctx, elegantpdf.Config{}) // starts Chrome
+r, err := elegantpdf.New(ctx, elegantpdf.Config{}) // finds typst on the PATH
 if err != nil {
 	return err
 }
@@ -102,18 +122,17 @@ pdf, err := r.Render(ctx, markdown, elegantpdf.Options{
 })
 ```
 
-Keep one `Renderer` for the life of the program. It is safe for concurrent use,
-queues work above `Config.MaxConcurrent`, and starts a new Chrome if the old one
-crashes. A short document takes a fraction of a second.
+Keep one `Renderer` for the life of the program. It is safe for concurrent use
+and queues work above `Config.MaxConcurrent`. Each document is compiled by its
+own `typst` process in a folder of its own.
+
+`RenderSVG` returns the same pages as SVG images, for previews in a web page.
+`Typst` returns the Typst project without running anything.
 
 `errors.Is` with `ErrInvalidDocument` or `ErrTooLarge` tells a bad document from
 a failure on your side. The
 [package documentation](https://pkg.go.dev/github.com/jansvabik/elegantpdf) has
 an example of a web service.
-
-`elegantpdf.HTML` returns the page without starting a browser, for previews. It
-also compiles to WebAssembly: [cmd/elegantpdf-wasm](cmd/elegantpdf-wasm) makes it
-a function a web page can call.
 
 ## Security
 
@@ -127,4 +146,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Licence
 
 [MIT](LICENSE). The embedded fonts, Schibsted Grotesk and JetBrains Mono, are
-under the [SIL Open Font License](assets/fonts).
+under the [SIL Open Font License](assets/fonts). Typst is under the
+[Apache License 2.0](https://github.com/typst/typst/blob/main/LICENSE); the
+Docker image includes it.
