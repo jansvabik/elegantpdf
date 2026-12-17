@@ -28,6 +28,9 @@ jobs:
           go-version-file: go.mod
           check-latest: true
       - run: make lint
+      # Ubuntu 24.04 blocks the unprivileged user namespaces Chrome's sandbox
+      # needs. Lift that on the runner so the tests keep the sandbox on.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: make test # the runner image includes Chrome
       - run: make wasm
       - run: make vuln
