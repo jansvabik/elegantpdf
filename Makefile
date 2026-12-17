@@ -31,8 +31,9 @@ bench: ## Time one document
 vuln: ## Known vulnerabilities in dependencies
 	$(GOVULNCHECK) ./...
 
-wasm: ## HTML must keep compiling to WebAssembly
-	GOOS=js GOARCH=wasm go build .
+wasm: ## HTML must keep compiling to WebAssembly; tests the web entry point in Node
+	GOOS=js GOARCH=wasm go build . ./cmd/elegantpdf-wasm
+	GOOS=js GOARCH=wasm go test -count=1 -exec="$$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./cmd/elegantpdf-wasm
 
 samples: ## Re-render examples and the README picture
 	./scripts/samples.sh

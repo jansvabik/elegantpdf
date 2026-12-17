@@ -112,7 +112,8 @@ a failure on your side. The
 an example of a web service.
 
 `elegantpdf.HTML` returns the page without starting a browser, for previews. It
-also compiles to WebAssembly.
+also compiles to WebAssembly: [cmd/elegantpdf-wasm](cmd/elegantpdf-wasm) makes it
+a function a web page can call.
 
 ## Security
 

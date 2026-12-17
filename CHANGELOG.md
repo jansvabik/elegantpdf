@@ -14,3 +14,4 @@ First public version.
 - Tagged PDFs with bookmarks
 - Limits on time, size and concurrency; no network access
 - Docker image with Chrome included
+- `cmd/elegantpdf-wasm`: the HTML step as a function for web pages
