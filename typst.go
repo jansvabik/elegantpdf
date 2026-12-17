@@ -55,10 +55,7 @@ type meta struct {
 // Typst converts markdown to a Typst project. It needs no Typst installation,
 // so it also runs as WebAssembly.
 func Typst(markdown []byte, opts Options) (*Project, error) {
-	images := imageReader{files: opts.Assets, budget: opts.MaxBytes}
-	if images.budget <= 0 {
-		images.budget = DefaultMaxBytes
-	}
+	images := imageReader{files: opts.Assets, budget: maxBytes(opts)}
 	if err := images.spend(int64(len(markdown))); err != nil {
 		return nil, err
 	}
@@ -76,6 +73,7 @@ func Typst(markdown []byte, opts Options) (*Project, error) {
 	if fm.Title == "" {
 		fm.Title = takeTitle(doc, body)
 	}
+	documentTitle := pdfTitle(fm, doc, body, lang)
 	w := newTypstWriter(doc, body, lang, &images, fm.Title != "")
 	w.raw("#import " + typstString(designFile) + ": *\n")
 	w.raw("#show: elegant.with(json(" + typstString(metaFile) + "))\n\n")
@@ -93,8 +91,7 @@ func Typst(markdown []byte, opts Options) (*Project, error) {
 		TOC:      (opts.TOC || fm.TOC) && hasContents(doc),
 		Fields:   make([][2]string, 0, len(fm.Meta)),
 	}
-	// Accessible PDFs must have a title.
-	m.DocumentTitle = firstOf(fm.Title, firstHeading(doc, body), lang.untitled)
+	m.DocumentTitle = documentTitle
 	m.Labels.Contents, m.Labels.Done, m.Labels.Open = lang.contents, lang.done, lang.open
 	for _, f := range fm.Meta {
 		m.Fields = append(m.Fields, [2]string{f.Label, lang.bind(f.Value)})

@@ -16,6 +16,7 @@ First public version.
 - PDF/UA-1 where the document allows it; always tagged, with bookmarks
 - `RenderSVG`: the pages as SVG, for previews; `Typst`: the Typst project;
   `elegantpdf -source` writes it to a folder
+- `Describe`: a document's title and language without typesetting it
 - Footnotes at the foot of their page; page numbers in the contents
 - Extra fonts for other scripts with `Config.FontPaths` and `-font-path`
 - Limits on time, size and concurrency; no network access

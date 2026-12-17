@@ -127,7 +127,8 @@ and queues work above `Config.MaxConcurrent`. Each document is compiled by its
 own `typst` process in a folder of its own.
 
 `RenderSVG` returns the same pages as SVG images, for previews in a web page.
-`Typst` returns the Typst project without running anything.
+`Describe` reads a document's title and language without Typst, for example
+to name the downloaded file. `Typst` returns the Typst project without running anything.
 
 `errors.Is` with `ErrInvalidDocument` or `ErrTooLarge` tells a bad document from
 a failure on your side. The
