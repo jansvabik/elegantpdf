@@ -9,6 +9,7 @@ import (
 	"github.com/yuin/goldmark/extension"
 	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
 )
 
 // parseMarkdown reads a document body into goldmark's tree. Raw HTML stays in
@@ -100,7 +101,7 @@ func plainText(n ast.Node, src []byte) string {
 		if entering {
 			switch n := n.(type) {
 			case *ast.Text:
-				b.Write(n.Value(src))
+				b.Write(textValue(n, src))
 				if n.SoftLineBreak() {
 					b.WriteByte(' ')
 				}
@@ -111,6 +112,16 @@ func plainText(n ast.Node, src []byte) string {
 		return ast.WalkContinue, nil
 	})
 	return b.String()
+}
+
+// textValue is a text node's text as written, with Markdown's backslash
+// escapes resolved ("s\\.r\\.o\\." is "s.r.o."); goldmark keeps the
+// backslashes in the source it points to. In code they mean themselves.
+func textValue(n *ast.Text, src []byte) []byte {
+	if _, code := n.Parent().(*ast.CodeSpan); code {
+		return n.Value(src)
+	}
+	return util.UnescapePunctuations(n.Value(src))
 }
 
 func firstOf(values ...string) string {

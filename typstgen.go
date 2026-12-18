@@ -406,7 +406,7 @@ func (w *typstWriter) inlines(n ast.Node) error {
 	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
 		switch c := c.(type) {
 		case *ast.Text:
-			pending.Write(c.Value(w.src))
+			pending.Write(textValue(c, w.src))
 			switch {
 			case c.HardLineBreak():
 				flush()
